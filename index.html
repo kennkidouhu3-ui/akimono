@@ -1911,7 +1911,8 @@ function balForecastHtml(){
 }
 function fmtDay(d){ if(d==null) return ''; d=Math.max(1,d)-1; const y=Math.floor(d/360)+1, mo=Math.floor(d%360/30)+1, dd=d%30+1; return `商暦${y}年${mo}月${dd}日`; }
 function clockStr(){ return `${fmtDay(day())} ${hms(S.clock%1440)}`; }
-function news(t){ S.news.unshift({at:Date.now(),d:day(),t:hms(S.clock%1440),m:t}); S.news=S.news.slice(0,80); if(NET.online && (t.includes(S.shop)||t.includes(S.owner))) newsNet(t); }
+let SETTLE_AT=0;   // 決算の処理中は，記事の時刻を決算の時刻（0時・12時）にする
+function news(t){ S.news.unshift({at:SETTLE_AT||Date.now(),d:day(),t:hms(S.clock%1440),m:t}); S.news=S.news.slice(0,80); if(NET.online && (t.includes(S.shop)||t.includes(S.owner))) newsNet(t); }
 // 優勝回数トロフィー（ランキング1位になった回数で，銅→銀→金→白金→ルビー→伝説）
 const TROPHIES=[{k:'bronze',n:'銅のトロフィー',w:1},{k:'silver',n:'銀のトロフィー',w:3},{k:'gold',n:'金のトロフィー',w:5},{k:'plat',n:'白金のトロフィー',w:10},{k:'ruby',n:'ルビーのトロフィー',w:30},{k:'legend',n:'伝説のトロフィー',w:50}];
 function trophyOf(w){ let t=null; TROPHIES.forEach(x=>{ if((w||0)>=x.w) t=x; }); return t; }
@@ -2143,7 +2144,7 @@ async function newsNet(m){
   // 同じ記事を続けて2回出さない（news()とnewsNet()の両方から呼ばれることがあるため）
   const now=Date.now(); if(NEWS_SENT[m]&&now-NEWS_SENT[m]<30000) return; NEWS_SENT[m]=now;
   try{
-    await NET.db.collection('news').add({m,t:Date.now(),d:S?day():0,hm:S?hms(S.clock%1440):''});
+    await NET.db.collection('news').add({m,t:SETTLE_AT||Date.now(),d:S?day():0,hm:S?hms(S.clock%1440):''});
     if(Math.random()<0.15){ const s=await NET.db.collection('news').orderBy('t','desc').limit(300).get(); s.docs.slice(80).forEach(d=>NET.db.doc('news/'+d.id).delete().catch(()=>{})); }
   }catch(e){ netErr(e); }
 }
@@ -2458,7 +2459,7 @@ function onlineSettingsHtml(){
 }
 
 /* ---------- 新しい版が出たら，開きっぱなしの古い画面も自動で読み込み直す（全員が同じルールで動くように） ---------- */
-const APP_VER=2026103101;
+const APP_VER=2026110501;
 let VER_RELOADING=false;
 function watchVersion(db){
   db.doc('town/ver').onSnapshot(s=>{
@@ -2885,7 +2886,8 @@ function closeAuction(a){
 /* ============================================================
    決算
    ============================================================ */
-function settle(){
+function settle(){ SETTLE_AT=(S.lastPeriod+1)*SETTLE_MS-JST; try{ return settle0(); } finally{ SETTLE_AT=0; } }
+function settle0(){
   const d=S.lastPeriod;
   S.ptEnd={d,v:myPoint()};   // この日の最終点数（表彰はこの値で比べる）
   const rk0=NET.online?rankingAt(d):ranking();   // 決算の直前（この回の最終）の順位。順位の上がり下がりの矢印や表彰に使う
@@ -3037,6 +3039,9 @@ const MENU=[
 
 /* ---------- アップデート情報（新しいものを上に追加していく） ---------- */
 const UPDATES=[
+ {id:20261105,d:'2026年11月5日',items:[
+  ['🕛','新聞の決算の記事の時刻が，0時・12時ではなく「その人がゲームを開いた時刻」になっていたのを直しました。これからは決算の記事は**決算の時刻（0時・12時）**で載ります。'],
+ ]},
  {id:20261031,d:'2026年10月31日',items:[
   ['📊','ランキングの順位の上がり下がり（↑↓→）を，**NPCのお店にも表示**するようにしました（前回の決算の直前の順位とくらべます）。'],
  ]},
