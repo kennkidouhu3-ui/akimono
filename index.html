@@ -2459,7 +2459,7 @@ function onlineSettingsHtml(){
 }
 
 /* ---------- 新しい版が出たら，開きっぱなしの古い画面も自動で読み込み直す（全員が同じルールで動くように） ---------- */
-const APP_VER=2026120502;
+const APP_VER=2026120504;
 let VER_RELOADING=false;
 function watchVersion(db){
   db.doc('town/ver').onSnapshot(s=>{
@@ -4029,7 +4029,7 @@ function execUseMulti(no,i,times,quiet){
   if(has(no)) go('use',{no}); else go('stock');
 }
 /* ---------- 自動経営（管理者のお店だけ。管理者画面でパスワードを入れた人のセーブにだけ有効になる） ---------- */
-function autoCfg(){ S.auto=S.auto||{on:false,prod:[],buy:[],price:0,shelf:true,keepT:0,keepM:1000000,log:[]}; ['prod','buy','log'].forEach(k=>{ if(!Array.isArray(S.auto[k])) S.auto[k]=[]; }); return S.auto; }
+function autoCfg(){ S.auto=S.auto||{on:false,prod:[],buy:[],price:0,shelf:true,keepT:0,keepM:1000000,log:[]}; ['prod','buy','log','show'].forEach(k=>{ if(!Array.isArray(S.auto[k])) S.auto[k]=[]; }); return S.auto; }
 function autoLog(m){ const a=autoCfg(); a.log.unshift({at:Date.now(),m}); a.log=a.log.slice(0,30); }
 let AUTOBUSY=false;
 async function autoBuy(n,q){
@@ -4059,6 +4059,10 @@ async function autoRun(manual){
         const r=execUseMulti(p.no,p.i,1,true); if(r&&r.done){ any=true; got[u.name]=(got[u.name]||0)+1; } } }
     Object.keys(got).forEach(k=>out.push(`${k}×${got[k]}回`));
     // 3) 陳列：空いた棚・売り切れの棚に，在庫の多い品を並べる
+    // 3a) 並べる品の指定：指定した品は，在庫があれば必ず棚に並べる（空き棚→指定外の品の棚の順に使う）
+    if(a.show.length){ const want=a.show.filter(n=>has(n)&&canDisplay(n)); const onW=new Set(S.cases.filter(c=>c&&has(c.no)).map(c=>c.no));
+      want.filter(n=>!onW.has(n)).forEach(n=>{ let i=S.cases.findIndex(c=>!c||!has(c.no)); if(i<0) i=S.cases.findIndex(c=>c&&!a.show.includes(c.no)); if(i<0) return;
+        S.cases[i]={no:n,price:a.price?Math.round(ITEMS[n].price*a.price):marketPrice(n)}; onW.add(n); out.push(`棚${i+1}に${ITEMS[n].name}`); }); }
     if(a.shelf){ const on=new Set(S.cases.filter(c=>c&&has(c.no)).map(c=>c.no)); a.prod.forEach(p=>{ on.add(p.no); const u=ITEMS[p.no]&&ITEMS[p.no].uses[p.i]; if(u) u.use.forEach(([q,n])=>on.add(n)); }); a.buy.forEach(x=>on.add(x.no));   // 生産に使う本・道具・材料は並べない
       S.cases.forEach((c,i)=>{ if(c&&has(c.no)) return; const cand=Object.keys(S.stock).map(Number).filter(n=>has(n)&&!on.has(n)&&canDisplay(n)&&ITEMS[n].pop>0).sort((x,y)=>ITEMS[y].price*(S.stock[y]||0)-ITEMS[x].price*(S.stock[x]||0));
         if(cand.length){ const n=cand[0]; S.cases[i]={no:n,price:a.price?Math.round(ITEMS[n].price*a.price):marketPrice(n)}; on.add(n); out.push(`棚${i+1}に${ITEMS[n].name}`); } }); }
@@ -4073,11 +4077,12 @@ function autoUses(){ const o=[]; Object.keys(S.stock).map(Number).filter(n=>has(
 function autoSet(k,v){ const a=autoCfg(); a[k]=v; save(); render(); }
 function autoAddProd(){ const v=($('#auP')||{}).value; if(!v) return; const [no,i]=v.split(':').map(Number); const a=autoCfg(); if(!a.prod.some(p=>p.no===no&&p.i===i)) a.prod.push({no,i}); save(); render(); }
 function autoAddBuy(){ const no=+(($('#auB')||{}).value||0), keep=Math.max(1,parseInt(($('#auK')||{}).value)||10); if(!no) return; const a=autoCfg(); const x=a.buy.find(b=>b.no===no); if(x) x.keep=keep; else a.buy.push({no,keep}); save(); render(); }
+function autoAddShow(){ const no=+(($('#auS')||{}).value||0); if(!no) return; const a=autoCfg(); if(!a.show.includes(no)) a.show.push(no); save(); render(); }
 function autoDel(k,j){ autoCfg()[k].splice(j,1); save(); render(); }
 function autoHtml(){
   if(!S) return '<div class="c note">先にお店を開いてください。</div>';
   if(!S.autoOk){ S.autoOk=1; save(); }
-  const a=autoCfg(); const uses=autoUses(); const mk=ITEMLIST.filter(x=>x.plus>0&&!x.noshow).sort((x,y)=>x.no-y.no);
+  const a=autoCfg(); const uses=autoUses(); const mk=ITEMLIST.filter(x=>x.plus>0).sort((x,y)=>x.no-y.no);
   return `<div class="c"><big>🤖 自動経営</big><br><small class="note">このお店（${esc(S.shop)}）だけで動きます。ゲームを開いているあいだ，1分ごとに仕入れ→生産→陳列→値付けを自動で行います。ほかのプレイヤーには表示されません。</small></div>
   <div class="c" style="margin:6px"><b>自動経営：</b>${a.on?'<b class="red">動いています</b> <button onclick="autoSet(\'on\',false)">止める</button>':'止まっています <button onclick="autoSet(\'on\',true)" style="font-weight:bold">始める</button>'} <button onclick="autoRun(true)">今すぐ1回</button></div>
   <div class="tbl"><table class="t" style="width:100%">
@@ -4086,6 +4091,10 @@ function autoHtml(){
   <tr><th>自動陳列</th><td><label><input type="checkbox" ${a.shelf?'checked':''} onchange="autoSet('shelf',this.checked)"> 空いた棚・売り切れの棚に在庫を並べる</label></td></tr>
   <tr><th>自動値付け</th><td><select onchange="autoSet('price',+this.value)">${[[0,'しない'],[0.8,'標準の0.8倍'],[0.9,'標準の0.9倍'],[1,'標準価格'],[1.1,'標準の1.1倍'],[1.2,'標準の1.2倍'],[1.3,'標準の1.3倍'],[1.5,'標準の1.5倍']].map(([v,l])=>`<option value="${v}" ${a.price===v?'selected':''}>${l}</option>`).join('')}</select></td></tr>
   </table></div>
+  <div class="c"><big>並べる品の指定</big> <small class="note">在庫があれば必ず棚に並べます（棚は${S.cases.length}台）</small></div>
+  <div class="tbl"><table class="t" style="width:100%">${a.show.map((n,j)=>`<tr><td>${iname(n)}</td><td><small>在庫 ${S.stock[n]||0}${S.cases.some(c=>c&&c.no===n)?'・<b>陳列中</b>':''}</small></td><td><button onclick="autoDel('show',${j})">外す</button></td></tr>`).join('')||'<tr><td class="note">まだありません</td></tr>'}
+  ${a.show.length>S.cases.length?`<tr><td colspan="3" class="red"><small>棚が${S.cases.length}台なので，上から${S.cases.length}種類だけ並びます</small></td></tr>`:''}
+  <tr><td colspan="3"><select id="auS" style="max-width:220px">${ITEMLIST.filter(x=>x.pop>0&&!x.noshow).sort((x,y)=>(x.type==='本'?0:1)-(y.type==='本'?0:1)||x.no-y.no).map(x=>`<option value="${x.no}">${x.type==='本'?'📕':''}${esc(x.name)}${has(x.no)?'（在庫'+S.stock[x.no]+'）':''}</option>`).join('')}</select> <button onclick="autoAddShow()">追加</button></td></tr></table></div>
   <div class="c"><big>自動生産</big> <small class="note">上から順に1回ずつ，材料か時間がなくなるまでくり返します</small></div>
   <div class="tbl"><table class="t" style="width:100%">${a.prod.map((p,j)=>{ const u=ITEMS[p.no]&&ITEMS[p.no].uses[p.i]; return `<tr><td>${u?`${esc(ITEMS[p.no].name)}：${esc(u.name)}`:'（なくなった作り方）'}${u&&!has(p.no)?' <small class="red">本・道具がない</small>':''}</td><td><button onclick="autoDel('prod',${j})">外す</button></td></tr>`; }).join('')||'<tr><td class="note">まだありません</td></tr>'}
   <tr><td colspan="2"><select id="auP" style="max-width:240px">${uses.map(([n,i,l])=>`<option value="${n}:${i}">${esc(l)}</option>`).join('')}</select> <button onclick="autoAddProd()">追加</button></td></tr></table></div>
