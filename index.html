@@ -2459,7 +2459,7 @@ function onlineSettingsHtml(){
 }
 
 /* ---------- 新しい版が出たら，開きっぱなしの古い画面も自動で読み込み直す（全員が同じルールで動くように） ---------- */
-const APP_VER=2026120504;
+const APP_VER=2026120506;
 let VER_RELOADING=false;
 function watchVersion(db){
   db.doc('town/ver').onSnapshot(s=>{
@@ -4053,10 +4053,13 @@ async function autoRun(manual){
     // 2) 生産：登録した作り方を順番に1回ずつ，できなくなるまで
     const got={}; let any=true, guard=0;
     while(any&&guard++<300){ any=false;
-      for(const p of a.prod){ const it=ITEMS[p.no], u=it&&it.uses[p.i]; if(!u||!has(p.no)) continue;
-        if(S.time-useTime(u,p.no)<(a.keepT||0)*60) continue; if(maxTimes(p.no,p.i)<1) continue;
+      for(const p of a.prod){ const it=ITEMS[p.no], u=it&&it.uses[p.i]; if(!u) continue;
+        if(!has(p.no)){ if(a.gather!==false&&await autoGet(p.no,1,0,got)) any=true; continue; }
+        if(S.time-useTime(u,p.no)<(a.keepT||0)*60) continue;
         if(u.money&&S.money-u.money<(a.keepM||0)) continue;
+        if(maxTimes(p.no,p.i)<1){ if(a.gather!==false&&(u.needexp||0)<=(S.exp[p.no]||0)){ for(const [q,n] of u.use){ if((S.stock[n]||0)<q){ if(await autoGet(n,q-(S.stock[n]||0),0,got)){ any=true; break; } } } } continue; }
         const r=execUseMulti(p.no,p.i,1,true); if(r&&r.done){ any=true; got[u.name]=(got[u.name]||0)+1; } } }
+    await autoShowMake(got);
     Object.keys(got).forEach(k=>out.push(`${k}×${got[k]}回`));
     // 3) 陳列：空いた棚・売り切れの棚に，在庫の多い品を並べる
     // 3a) 並べる品の指定：指定した品は，在庫があれば必ず棚に並べる（空き棚→指定外の品の棚の順に使う）
@@ -4073,6 +4076,29 @@ async function autoRun(manual){
   }catch(e){ reportErr('自動経営',e); }
   AUTOBUSY=false; if(manual) render();
 }
+// 足りない材料を1歩だけ集める：市場で買う → 持っている地図・道具・本で集める／作る（なければ市場で買う）。進んだら true
+const AUTO_SRC={};
+function autoSrc(n){ if(AUTO_SRC[n]) return AUTO_SRC[n]; const r=[]; ITEMLIST.forEach(it=>(it.uses||[]).forEach((u,i)=>{ const g=(u.get||[]).find(x=>x[1]===n); if(!g||u.work||u.func==='open'||/解体|崩す|引き換え|分解|開け/.test(u.name)||(u.use||[]).some(([q,x])=>x===n||ITEMS[x].price>50000&&x!==it.no)) return; r.push({no:it.no,i,p:g[2]||100,q:g[0]}); })); return AUTO_SRC[n]=r; }
+async function autoGet(n,need,depth,got,make){
+  const a=autoCfg(); if(depth>2||need<=0) return false;
+  const buy=async()=>{ if(ITEMS[n].plus>0&&(mktNow()[n]||0)>=1){ const q=await autoBuy(n,need); if(q){ got[ITEMS[n].name+'を仕入れ']=(got[ITEMS[n].name+'を仕入れ']||0)+q; return true; } } return false; };
+  if(!make&&await buy()) return true;
+  const src=autoSrc(n).filter(s=>{ const t=ITEMS[s.no]; return (has(s.no)||(t.plus>0&&t.price<=50000&&(mktNow()[s.no]||0)>=1)) && (t.uses[s.i].needexp||0)<=(S.exp[s.no]||0); })
+    .sort((x,y)=>(has(y.no)-has(x.no))||(y.p*y.q-x.p*x.q));
+  for(const s of src){ const t=ITEMS[s.no], u=t.uses[s.i];
+    if(!has(s.no)){ const q=await autoBuy(s.no,1); if(q){ got[t.name+'を仕入れ']=(got[t.name+'を仕入れ']||0)+q; return true; } continue; }
+    if(S.time-useTime(u,s.no)<(a.keepT||0)*60) continue; if(u.money&&S.money-u.money<(a.keepM||0)) continue;
+    if(maxTimes(s.no,s.i)>=1){ const r=execUseMulti(s.no,s.i,1,true); if(r&&r.done){ got[u.name]=(got[u.name]||0)+1; return true; } continue; }
+    for(const [q,x] of u.use){ if((S.stock[x]||0)<q&&await autoGet(x,q-(S.stock[x]||0),depth+1,got)) return true; }
+  }
+  if(make&&await buy()) return true;
+  return false;
+}
+// 並べる品をバランスよく作る：在庫の目標に対していちばん足りない品から，1回ずつ作る・集める
+async function autoShowMake(got){ const a=autoCfg(); if(a.showMake===false) return; const keep=a.showKeep||10; const list=a.show.slice(0,Math.max(8,S.cases.length)); let guard=0;
+  while(guard++<200){ const need=list.filter(n=>(S.stock[n]||0)<keep).sort((x,y)=>(S.stock[x]||0)-(S.stock[y]||0)); let moved=false;
+    for(const n of need){ if(await autoGet(n,keep-(S.stock[n]||0),0,got,true)){ moved=true; break; } }
+    if(!moved) break; } }
 function autoUses(){ const o=[]; Object.keys(S.stock).map(Number).filter(n=>has(n)&&ITEMS[n]).forEach(n=>(ITEMS[n].uses||[]).forEach((u,i)=>{ if((u.get&&u.get.length)||u.work||n===330) o.push([n,i,`${ITEMS[n].name}：${u.name}`]); })); return o; }
 function autoSet(k,v){ const a=autoCfg(); a[k]=v; save(); render(); }
 function autoAddProd(){ const v=($('#auP')||{}).value; if(!v) return; const [no,i]=v.split(':').map(Number); const a=autoCfg(); if(!a.prod.some(p=>p.no===no&&p.i===i)) a.prod.push({no,i}); save(); render(); }
@@ -4088,10 +4114,12 @@ function autoHtml(){
   <div class="tbl"><table class="t" style="width:100%">
   <tr><th>持ち時間の残し</th><td><input type="number" style="width:5em" value="${a.keepT||0}" onchange="autoSet('keepT',Math.max(0,+this.value||0))">時間 <small class="note">これより減らさない</small></td></tr>
   <tr><th>資金の残し</th><td><input type="number" style="width:8em" value="${a.keepM||0}" onchange="autoSet('keepM',Math.max(0,+this.value||0))">円</td></tr>
+  <tr><th>材料集め</th><td><label><input type="checkbox" ${a.gather!==false?'checked':''} onchange="autoSet('gather',this.checked)"> 自動生産の材料が足りないとき，市場で買う・地図で探索する・作るなどして自動で集める</label></td></tr>
   <tr><th>自動陳列</th><td><label><input type="checkbox" ${a.shelf?'checked':''} onchange="autoSet('shelf',this.checked)"> 空いた棚・売り切れの棚に在庫を並べる</label></td></tr>
   <tr><th>自動値付け</th><td><select onchange="autoSet('price',+this.value)">${[[0,'しない'],[0.8,'標準の0.8倍'],[0.9,'標準の0.9倍'],[1,'標準価格'],[1.1,'標準の1.1倍'],[1.2,'標準の1.2倍'],[1.3,'標準の1.3倍'],[1.5,'標準の1.5倍']].map(([v,l])=>`<option value="${v}" ${a.price===v?'selected':''}>${l}</option>`).join('')}</select></td></tr>
   </table></div>
   <div class="c"><big>並べる品の指定</big> <small class="note">在庫があれば必ず棚に並べます（棚は${S.cases.length}台）</small></div>
+  <div class="c" style="margin:4px"><label><input type="checkbox" ${a.showMake!==false?'checked':''} onchange="autoSet('showMake',this.checked)"> 並べる品を<b>自動で作る・集める</b></label>　1種類あたり在庫 <input type="number" style="width:4em" value="${a.showKeep||10}" onchange="autoSet('showKeep',Math.max(1,+this.value||10))"> 個をめざす<br><small class="note">いちばん在庫が少ない品から順に，材料を集めて作ります（作れない品は市場で仕入れ）。作るのに必要な本・地図・道具は，市場で¥50,000以下なら自動で買います。</small></div>
   <div class="tbl"><table class="t" style="width:100%">${a.show.map((n,j)=>`<tr><td>${iname(n)}</td><td><small>在庫 ${S.stock[n]||0}${S.cases.some(c=>c&&c.no===n)?'・<b>陳列中</b>':''}</small></td><td><button onclick="autoDel('show',${j})">外す</button></td></tr>`).join('')||'<tr><td class="note">まだありません</td></tr>'}
   ${a.show.length>S.cases.length?`<tr><td colspan="3" class="red"><small>棚が${S.cases.length}台なので，上から${S.cases.length}種類だけ並びます</small></td></tr>`:''}
   <tr><td colspan="3"><select id="auS" style="max-width:220px">${ITEMLIST.filter(x=>x.pop>0&&!x.noshow).sort((x,y)=>(x.type==='本'?0:1)-(y.type==='本'?0:1)||x.no-y.no).map(x=>`<option value="${x.no}">${x.type==='本'?'📕':''}${esc(x.name)}${has(x.no)?'（在庫'+S.stock[x.no]+'）':''}</option>`).join('')}</select> <button onclick="autoAddShow()">追加</button></td></tr></table></div>
