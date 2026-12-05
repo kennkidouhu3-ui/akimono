@@ -2459,7 +2459,7 @@ function onlineSettingsHtml(){
 }
 
 /* ---------- 新しい版が出たら，開きっぱなしの古い画面も自動で読み込み直す（全員が同じルールで動くように） ---------- */
-const APP_VER=2026110501;
+const APP_VER=2026120502;
 let VER_RELOADING=false;
 function watchVersion(db){
   db.doc('town/ver').onSnapshot(s=>{
@@ -3039,9 +3039,6 @@ const MENU=[
 
 /* ---------- アップデート情報（新しいものを上に追加していく） ---------- */
 const UPDATES=[
- {id:20261105,d:'2026年11月5日',items:[
-  ['🕛','新聞の決算の記事の時刻が，0時・12時ではなく「その人がゲームを開いた時刻」になっていたのを直しました。これからは決算の記事は**決算の時刻（0時・12時）**で載ります。'],
- ]},
  {id:20261031,d:'2026年10月31日',items:[
   ['📊','ランキングの順位の上がり下がり（↑↓→）を，**NPCのお店にも表示**するようにしました（前回の決算の直前の順位とくらべます）。'],
  ]},
@@ -3994,7 +3991,7 @@ function useN(no,i){
   if(n<=1){ doUse(no,i); return; }
   execUseMulti(no,i,n);
 }
-function execUseMulti(no,i,times){
+function execUseMulti(no,i,times,quiet){
   const it=ITEMS[no], u=it.uses[i];
   const m0=S.money, p0=S.pop, gets={}, extra={}, st0={...S.st};
   let done=0, fails=0, totalT=0, lost=0;
@@ -4026,9 +4023,78 @@ function execUseMulti(no,i,times){
   Object.keys(extra).slice(0,3).forEach(k=>{ if(!/稼いだ|人気|ずっと/.test(k)) lines.push(`<small>${k}${extra[k]>1?`（×${extra[k]}）`:''}</small>`); });
   if(lost) lines.push(`<span class="red">${esc(it.name)}が${lost}回ボロボロになってしまった…</span>`);
   if(done<times) lines.push(`<small class="note">材料か持ち時間がなくなったので，${done}回で終わりました。</small>`);
+  if(quiet){ save(); return {done,gets}; }
   setFlash(lines.join('<br>'));
   save();
   if(has(no)) go('use',{no}); else go('stock');
+}
+/* ---------- 自動経営（管理者のお店だけ。管理者画面でパスワードを入れた人のセーブにだけ有効になる） ---------- */
+function autoCfg(){ S.auto=S.auto||{on:false,prod:[],buy:[],price:0,shelf:true,keepT:0,keepM:1000000,log:[]}; ['prod','buy','log'].forEach(k=>{ if(!Array.isArray(S.auto[k])) S.auto[k]=[]; }); return S.auto; }
+function autoLog(m){ const a=autoCfg(); a.log.unshift({at:Date.now(),m}); a.log=a.log.slice(0,30); }
+let AUTOBUSY=false;
+async function autoBuy(n,q){
+  const it=ITEMS[n]; if(!it||q<=0) return 0; const a=autoCfg();
+  q=Math.min(q,Math.floor(mktNow()[n]||0)); if(q<=0) return 0;
+  const unit=Math.round(it.price*(100-myDisc())/100); q=Math.min(q,Math.floor(Math.max(0,S.money-(a.keepM||0))/Math.max(1,unit))); if(q<=0) return 0;
+  const t=Math.round((20+q/3)*(has(24)?0.5:1)); if(S.time-t<(a.keepT||0)*60) return 0; const c=unit*q;
+  if(NET.online){ const mk=mktScale(); let r=null;
+    try{ r=await dbTx(MKT_PATH,d=>{ const m=d||mktInit(mk); mktFlow(m,Date.now(),mk); const h=Math.floor(m.st[n]||0); if(h<q) return {set:m,ret:{ok:false}}; m.st[n]=Math.round((m.st[n]-q)*100)/100; return {set:m,ret:{ok:true}}; }); }catch(e){ netErr(e); }
+    if(!r||!r.ret||!r.ret.ok) return 0; }
+  else S.market[n]-=q;
+  if(!spendTime(t)) return 0; S.money-=c; addPay(c); add(n,q); return q;
+}
+async function autoRun(manual){
+  if(!S||AUTOBUSY||!S.autoOk) return; const a=autoCfg(); if(!a.on&&!manual) return;
+  if(AWAY||route==='battle'||NET.kicked) return;
+  AUTOBUSY=true; const out=[];
+  try{
+    // 1) 仕入れ：在庫が目標より少ない品を市場で買う
+    for(const b of a.buy){ const have=S.stock[b.no]||0; if(have<b.keep){ const q=await autoBuy(b.no,b.keep-have); if(q) out.push(`${ITEMS[b.no].name}を${q}仕入れ`); } }
+    // 2) 生産：登録した作り方を順番に1回ずつ，できなくなるまで
+    const got={}; let any=true, guard=0;
+    while(any&&guard++<300){ any=false;
+      for(const p of a.prod){ const it=ITEMS[p.no], u=it&&it.uses[p.i]; if(!u||!has(p.no)) continue;
+        if(S.time-useTime(u,p.no)<(a.keepT||0)*60) continue; if(maxTimes(p.no,p.i)<1) continue;
+        if(u.money&&S.money-u.money<(a.keepM||0)) continue;
+        const r=execUseMulti(p.no,p.i,1,true); if(r&&r.done){ any=true; got[u.name]=(got[u.name]||0)+1; } } }
+    Object.keys(got).forEach(k=>out.push(`${k}×${got[k]}回`));
+    // 3) 陳列：空いた棚・売り切れの棚に，在庫の多い品を並べる
+    if(a.shelf){ const on=new Set(S.cases.filter(c=>c&&has(c.no)).map(c=>c.no)); a.prod.forEach(p=>{ on.add(p.no); const u=ITEMS[p.no]&&ITEMS[p.no].uses[p.i]; if(u) u.use.forEach(([q,n])=>on.add(n)); }); a.buy.forEach(x=>on.add(x.no));   // 生産に使う本・道具・材料は並べない
+      S.cases.forEach((c,i)=>{ if(c&&has(c.no)) return; const cand=Object.keys(S.stock).map(Number).filter(n=>has(n)&&!on.has(n)&&canDisplay(n)&&ITEMS[n].pop>0).sort((x,y)=>ITEMS[y].price*(S.stock[y]||0)-ITEMS[x].price*(S.stock[x]||0));
+        if(cand.length){ const n=cand[0]; S.cases[i]={no:n,price:a.price?Math.round(ITEMS[n].price*a.price):marketPrice(n)}; on.add(n); out.push(`棚${i+1}に${ITEMS[n].name}`); } }); }
+    // 4) 値付け：棚の値段を標準価格の◯倍にそろえる
+    if(a.price) S.cases.forEach(c=>{ if(c&&ITEMS[c.no]) c.price=Math.max(1,Math.round(ITEMS[c.no].price*a.price)); });
+    if(out.length){ autoLog(out.join('・')); save(); if(route!=='use'&&route!=='admin') softRender(); }
+    else if(manual) autoLog('することがありませんでした');
+  }catch(e){ reportErr('自動経営',e); }
+  AUTOBUSY=false; if(manual) render();
+}
+function autoUses(){ const o=[]; Object.keys(S.stock).map(Number).filter(n=>has(n)&&ITEMS[n]).forEach(n=>(ITEMS[n].uses||[]).forEach((u,i)=>{ if((u.get&&u.get.length)||u.work||n===330) o.push([n,i,`${ITEMS[n].name}：${u.name}`]); })); return o; }
+function autoSet(k,v){ const a=autoCfg(); a[k]=v; save(); render(); }
+function autoAddProd(){ const v=($('#auP')||{}).value; if(!v) return; const [no,i]=v.split(':').map(Number); const a=autoCfg(); if(!a.prod.some(p=>p.no===no&&p.i===i)) a.prod.push({no,i}); save(); render(); }
+function autoAddBuy(){ const no=+(($('#auB')||{}).value||0), keep=Math.max(1,parseInt(($('#auK')||{}).value)||10); if(!no) return; const a=autoCfg(); const x=a.buy.find(b=>b.no===no); if(x) x.keep=keep; else a.buy.push({no,keep}); save(); render(); }
+function autoDel(k,j){ autoCfg()[k].splice(j,1); save(); render(); }
+function autoHtml(){
+  if(!S) return '<div class="c note">先にお店を開いてください。</div>';
+  if(!S.autoOk){ S.autoOk=1; save(); }
+  const a=autoCfg(); const uses=autoUses(); const mk=ITEMLIST.filter(x=>x.plus>0&&!x.noshow).sort((x,y)=>x.no-y.no);
+  return `<div class="c"><big>🤖 自動経営</big><br><small class="note">このお店（${esc(S.shop)}）だけで動きます。ゲームを開いているあいだ，1分ごとに仕入れ→生産→陳列→値付けを自動で行います。ほかのプレイヤーには表示されません。</small></div>
+  <div class="c" style="margin:6px"><b>自動経営：</b>${a.on?'<b class="red">動いています</b> <button onclick="autoSet(\'on\',false)">止める</button>':'止まっています <button onclick="autoSet(\'on\',true)" style="font-weight:bold">始める</button>'} <button onclick="autoRun(true)">今すぐ1回</button></div>
+  <div class="tbl"><table class="t" style="width:100%">
+  <tr><th>持ち時間の残し</th><td><input type="number" style="width:5em" value="${a.keepT||0}" onchange="autoSet('keepT',Math.max(0,+this.value||0))">時間 <small class="note">これより減らさない</small></td></tr>
+  <tr><th>資金の残し</th><td><input type="number" style="width:8em" value="${a.keepM||0}" onchange="autoSet('keepM',Math.max(0,+this.value||0))">円</td></tr>
+  <tr><th>自動陳列</th><td><label><input type="checkbox" ${a.shelf?'checked':''} onchange="autoSet('shelf',this.checked)"> 空いた棚・売り切れの棚に在庫を並べる</label></td></tr>
+  <tr><th>自動値付け</th><td><select onchange="autoSet('price',+this.value)">${[[0,'しない'],[0.8,'標準の0.8倍'],[0.9,'標準の0.9倍'],[1,'標準価格'],[1.1,'標準の1.1倍'],[1.2,'標準の1.2倍'],[1.3,'標準の1.3倍'],[1.5,'標準の1.5倍']].map(([v,l])=>`<option value="${v}" ${a.price===v?'selected':''}>${l}</option>`).join('')}</select></td></tr>
+  </table></div>
+  <div class="c"><big>自動生産</big> <small class="note">上から順に1回ずつ，材料か時間がなくなるまでくり返します</small></div>
+  <div class="tbl"><table class="t" style="width:100%">${a.prod.map((p,j)=>{ const u=ITEMS[p.no]&&ITEMS[p.no].uses[p.i]; return `<tr><td>${u?`${esc(ITEMS[p.no].name)}：${esc(u.name)}`:'（なくなった作り方）'}${u&&!has(p.no)?' <small class="red">本・道具がない</small>':''}</td><td><button onclick="autoDel('prod',${j})">外す</button></td></tr>`; }).join('')||'<tr><td class="note">まだありません</td></tr>'}
+  <tr><td colspan="2"><select id="auP" style="max-width:240px">${uses.map(([n,i,l])=>`<option value="${n}:${i}">${esc(l)}</option>`).join('')}</select> <button onclick="autoAddProd()">追加</button></td></tr></table></div>
+  <div class="c"><big>自動仕入れ（市場）</big> <small class="note">在庫が目標より少なくなったら市場で買います</small></div>
+  <div class="tbl"><table class="t" style="width:100%">${a.buy.map((b,j)=>`<tr><td>${iname(b.no)}</td><td>目標 ${b.keep}（今 ${S.stock[b.no]||0}）</td><td><button onclick="autoDel('buy',${j})">外す</button></td></tr>`).join('')||'<tr><td class="note">まだありません</td></tr>'}
+  <tr><td colspan="3"><select id="auB" style="max-width:180px">${mk.map(x=>`<option value="${x.no}">${esc(x.name)}</option>`).join('')}</select> 目標 <input id="auK" type="number" value="20" style="width:4em"> <button onclick="autoAddBuy()">追加</button></td></tr></table></div>
+  <div class="c"><big>記録</big></div>
+  <div class="tbl"><table class="t" style="width:100%">${a.log.map(l=>`<tr><td class="nw"><small>${realStamp(l.at)}</small></td><td><small>${esc(l.m)}</small></td></tr>`).join('')||'<tr><td class="note">まだありません</td></tr>'}</table></div>
+  <div class="c note">※ ゲームを閉じているあいだは動きません（開いたときに続きから動きます）。</div>`;
 }
 function execUse(no,i,target){
   const it=ITEMS[no], u=it.uses[i];
@@ -6420,7 +6486,7 @@ SCREENS.admin=function(){
   if(!ADMIN) return `<div class="c"><big>管理者画面</big></div>
     ${talk('kaominister','大臣','管理者のパスワードを入れてください。<br><small>まだ設定されていない場合は，ここで入れたパスワードが管理者パスワードになります（最初の1回だけ）。</small>')}
     <div class="c"><input type="password" id="adPw" style="width:160px" onkeydown="if(event.key==='Enter'&&!event.isComposing)adminLogin()"> <button onclick="adminLogin()">ログイン</button></div>`;
-  const t=T(), TABS=['概要','プレイヤー','街','イベント','ギルド','端末・IP','データ・設定'];
+  const t=T(), TABS=['概要','プレイヤー','街','イベント','ギルド','端末・IP','データ・設定','自動経営'];
   let h=`<div class="c"><big>🛠 管理者画面</big> <small><a onclick="ADMIN=false;leaveAdmin()">ログアウト</a>　<a onclick="leaveAdmin()">ゲームに戻る</a></small></div>
   <div class="tabs">${TABS.map((x,i)=>`<span class="${ADTAB===i?'on':''}" onclick="ADTAB=${i};render()">${x}</span>`).join('')}</div>`;
   const ps=adminPlayers(); const now=Date.now();
@@ -6503,6 +6569,8 @@ SCREENS.admin=function(){
       <td class="nw"><button onclick="adminGuild(${R(id)},'gp')">GP+50</button><br><button onclick="adminGuild(${R(id)},'names')">名前を最新に</button>${g.npcGuild?'':`<br><button class="red" onclick="adminGuild(${R(id)},'del')">解散</button>`}</td></tr>`).join('')||'<tr><td colspan="3" class="c">ギルドはありません</td></tr>'}
     </table></div>
     <div class="c note">「名前を最新に」で，加盟店の名前・店名・顔をいまのランキングの情報に合わせます。</div>`;
+  } else if(ADTAB===7){
+    h+=autoHtml();
   } else if(ADTAB===5){
     h+=adminDevHtml();
   } else {
@@ -6750,6 +6818,7 @@ function tick(){
   window.addEventListener('hashchange',()=>{ if(checkAdminHash()) render(); });
   initNet();
   setInterval(tick,1000);
+  setInterval(()=>autoRun(false),60000); setTimeout(()=>autoRun(false),8000);
   window.addEventListener('beforeunload',()=>{ if(S) save(); });
   document.addEventListener('visibilitychange',()=>{ if(!S) return; if(document.visibilityState==='hidden'){ if(!NET.kicked){ save(); saveRemote(true); publishShop(true); } } else { checkSession(); publishShop(true); } });
   window.addEventListener('pagehide',()=>{ if(S&&!NET.kicked){ save(); saveRemote(true); } });
